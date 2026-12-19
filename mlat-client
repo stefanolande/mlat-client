@@ -30,6 +30,7 @@ from mlat.client.receiver import ReceiverConnection
 from mlat.client.jsonclient import JsonServerConnection
 from mlat.client.coordinator import Coordinator
 from mlat.client import options
+from mlat.client.modeac import squawk_list
 
 
 def main():
@@ -99,6 +100,12 @@ location pin from the coverage maps.""",
                         help="With --modeac-synthetic: send only C runs labelled by a timing match",
                         action='store_true',
                         default=False)
+    server.add_argument('--modeac-allow',
+                        help="With --modeac-synthetic: squawks to send although they are valid Mode C codes "
+                             "(altitudes), octal, with ranges, e.g. 0020,0030,4210-4230,3410,3414,1460,1464. "
+                             "Other such squawks are not sent: their replies are mostly altitude replies.",
+                        type=squawk_list,
+                        default=set())
 
     logOptions = parser.add_argument_group('Log Options')
     logOptions.add_argument('--log-timestamps',
@@ -173,7 +180,8 @@ location pin from the coverage maps.""",
     coordinator = Coordinator(receiver=receiver, server=server, outputs=outputs, freq=options.clock_frequency(args),
                               allow_anon=args.allow_anon_results, allow_modeac=args.allow_modeac_results,
                               stats_interval=float(args.stats_interval),
-                              modeac_synthetic=args.modeac_synthetic, modeac_timing_only=args.modeac_timing_only)
+                              modeac_synthetic=args.modeac_synthetic, modeac_timing_only=args.modeac_timing_only,
+                              modeac_allow=args.modeac_allow)
 
     server.start()
     coordinator.run_forever()

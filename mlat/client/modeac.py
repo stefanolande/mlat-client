@@ -18,6 +18,13 @@ The correlator is modeac_pair.py, copied unchanged from radioware-infra tools/mo
 (design: docs/superpowers/specs/2026-12-19-modeac-tracker-design.md there). Every receiver must
 run the same copy: different code gives different labels.
 
+A squawk that a Mode S aircraft (DF5/DF21, so ADS-B aircraft too) had in the last MODE_S_HOLD s is
+not sent and not reported as seen: that aircraft is on the map already. The correlator still tracks
+it, so that its C runs are not given to another squawk.
+
+A squawk that is also a valid Mode C code (5424 = FL380) is not sent either, unless it is in
+allow: most of its "replies" are the altitude replies of every aircraft at that level.
+
 Never send these frames to a public network: see private_peer().
 """
 
@@ -28,6 +35,7 @@ from mlat.client.modeac_pair import COMMON, SPI, Correlator, Truth, crc24, id13,
 
 CLOCK = 12e6
 PREFIX = 0xB00000           # B0xxxx: no ICAO allocation (no country in tar1090), xxxx = hex-octal squawk
+MODE_S_HOLD = 300.0         # s a squawk stays blocked after its Mode S aircraft's last DF5/DF21
 
 # hex-octal code -> 13-bit ID13 field (M = 0)
 TO13 = {id13(f): f for f in range(1 << 13) if not f & 0x40}
@@ -53,32 +61,56 @@ def frame(df, code, squawk):
     return m + (crc24(m) ^ fake_address(squawk)).to_bytes(3, "big")
 
 
+def squawk_list(s):
+    """'0020,4210-4230' (octal squawks and ranges) -> set of hex-octal codes."""
+    out = set()
+    for item in filter(None, s.split(',')):
+        lo, _, hi = item.strip().partition('-')
+        out.update(int(format(n, '04o'), 16) for n in range(int(lo, 8), int(hi or lo, 8) + 1))
+    return out
+
+
 def private_peer(sock):
     """True if sock is connected to a non-global address (LAN, Tailscale, loopback)."""
     return not ipaddress.ip_address(sock.getpeername()[0].split('%')[0]).is_global
 
 
 class ModeAC:
-    def __init__(self, timing_only=False):
+    def __init__(self, timing_only=False, allow=()):
         self.truth = Truth()
         self.cor = Correlator(truth=self.truth)
         self.timing_only = timing_only
+        self.mode_s_sq = {}                     # squawk -> s of the last DF5/DF21 with it
+        self.allow = set(allow)                 # squawks to send although they are valid Mode C codes
 
     def mode_s(self, message):
-        """Feed a Mode S frame: it teaches the correlator's comb, never labels."""
-        self.truth.add(message.timestamp / CLOCK, bytes(message))
+        """Feed a Mode S frame: it teaches the correlator's comb and blocks its squawk, never labels."""
+        t = message.timestamp / CLOCK
+        self.truth.add(t, bytes(message))
+        if message.df in (5, 21):
+            hit = self.truth.sq.get(message.address)    # set only if the AP address is a known aircraft
+            if hit and hit[0] == t:
+                self.mode_s_sq[hit[1]] = t
+
+    def blocked(self, squawk, t):
+        """True if squawk is a Mode S aircraft's, or a valid Mode C code not in allow."""
+        # ponytail: also blocks a Mode A/C-only aircraft that gets the same squawk within MODE_S_HOLD
+        return (t - self.mode_s_sq.get(squawk, -MODE_S_HOLD) < MODE_S_HOLD
+                or (modec_alt(squawk) is not None and squawk not in self.allow))
 
     def reply(self, message):
         """Feed a Mode A/C reply. Return (synthetic frames, fake addresses of squawks seen)."""
         ticks, code = message.timestamp, message.address
         if not ticks:                           # dump1090 heartbeat
             return [], []
-        out = []
+        out, t = [], ticks / CLOCK
         x = code & ~SPI
-        if modec_alt(code) is None and x not in COMMON:
+        if modec_alt(code) is None and x not in COMMON and not self.blocked(x, t):
             out.append(_modes.Message(frame(5, x, x), ticks))
         seen = []
-        for e in self.cor.add(ticks / CLOCK, code):
+        for e in self.cor.add(t, code):
+            if self.blocked(e["a"], t):
+                continue
             seen.append(fake_address(e["a"]))
             lab = e["label"]
             if lab and (lab["timing"] or not self.timing_only):

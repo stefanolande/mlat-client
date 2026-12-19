@@ -7,6 +7,7 @@ Build the extension first: python3 setup.py build_ext --inplace; then python3 te
 3. a replay of a real capture (rasp-gp, 2026-12-19 12:17, 310 s) through the coordinator:
    the frames, their timestamps, determinism, precision against Mode S, and the private-server guard.
 """
+import bisect
 import lzma
 import os
 import random
@@ -15,7 +16,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _modes  # noqa: E402
 from mlat.client.coordinator import Coordinator  # noqa: E402
-from mlat.client.modeac import CLOCK, ModeAC, fake_address, frame  # noqa: E402
+import mlat.client.modeac as modeac  # noqa: E402
+from mlat.client.modeac import CLOCK, ModeAC, fake_address, frame, squawk_list  # noqa: E402
 from mlat.client.modeac_pair import COMMON, SPI, Truth, ac13_alt, crc24, id13, modec_alt  # noqa: E402
 
 # 1. encoding
@@ -34,6 +36,7 @@ for x in codes:
         msg = _modes.Message(m, 1)
         assert msg.df == 4 and msg.address == 0xB02702 and msg.altitude == alt, (hex(x), msg.altitude)
         assert ac13_alt(((m[2] & 0x1F) << 8) | m[3]) == alt
+assert squawk_list("0020, 4210-4212,") == {0x0020, 0x4210, 0x4211, 0x4212}
 print("encoding ok: 4096 DF5,", sum(modec_alt(x) is not None for x in codes), "DF4")
 
 
@@ -93,10 +96,16 @@ here = os.path.dirname(os.path.abspath(__file__))
 data = lzma.decompress(open(os.path.join(here, "testdata", "gp2-20261219-1217-ryr50xf.bin.xz"), "rb").read())
 
 
-def replay(ip="127.0.0.1", drop=0.0, seed=0, timing_only=False):
-    """Frames sent to a server at ip; drop a share of the Mode A/C replies (another receiver)."""
+HOLD = modeac.MODE_S_HOLD
+
+
+def replay(ip="127.0.0.1", drop=0.0, seed=0, timing_only=False, hold=float("-inf"), allow=()):
+    """Frames sent to a server at ip; drop a share of the Mode A/C replies (another receiver).
+    hold -inf: Mode S aircraft's squawks are sent too, so that Mode S can score them."""
+    modeac.MODE_S_HOLD = hold
     rcv, srv = Receiver(), Server(ip)
-    cor = Coordinator(rcv, srv, [], CLOCK, True, True, 0, modeac_synthetic=True, modeac_timing_only=timing_only)
+    cor = Coordinator(rcv, srv, [], CLOCK, True, True, 0, modeac_synthetic=True, modeac_timing_only=timing_only,
+                      modeac_allow=allow)
     cor.server_connected()
     cor.server_start_sending({fake_address(x) for x in codes})          # the server wants all of them
     reader = _modes.Reader(_modes.BEAST)
@@ -164,4 +173,41 @@ assert 0 < len(t_only) < len(df4)
 # guard: nothing goes to a server on a global address
 assert replay(ip="8.8.8.8")[0] == []
 assert replay(ip="100.101.102.103")[0] == sent         # Tailscale CGNAT is not global
+
+# Default: no frame for a squawk that a Mode S aircraft had in the last HOLD s (DF5/DF21 times
+# from the same capture). Frames before its first DF5/DF21 still go: the aircraft is not known yet.
+kept, _, kcor = replay(hold=HOLD)
+ms = {}                                 # squawk -> times of its Mode S aircraft's DF5/DF21
+probe = ModeAC()
+i = 0
+reader = _modes.Reader(_modes.BEAST)
+reader.default_filter = [True] * 32
+while i < len(data):
+    k, msgs, _ = reader.feed(data[i:i + 65536])
+    if not k:
+        break
+    i += k
+    for m in msgs:
+        if m.df in (5, 21):
+            probe.mode_s(m)
+            if probe.mode_s_sq.get(probe.truth.sq.get(m.address, (0, -1))[1]) == m.timestamp / CLOCK:
+                ms.setdefault(probe.truth.sq[m.address][1], []).append(m.timestamp / CLOCK)
+        elif m.df != _modes.DF_MODEAC:
+            probe.mode_s(m)
+leak = blocked = 0
+for m, t in kept:
+    ts = ms.get(_modes.Message(m, 1).address & 0xFFFF, [])
+    k = bisect.bisect_right(ts, t / CLOCK)
+    blocked += bool(k and t / CLOCK - ts[k - 1] < HOLD)
+    leak += bool(ts) and not k
+print(f"Mode S squawks blocked: {len(kept)} of {len(sent)} frames sent, {len({m[4:] for m, _ in kept})} fake addresses;"
+      f" {leak} sent before the aircraft's first DF5/DF21, {blocked} after it")
+assert blocked == 0 and len(kept) < len(sent) / 2
+
+# A squawk that is a valid Mode C code is sent only if allowed: 5424 is FL380, a busy level.
+assert not any(modec_alt(_modes.Message(m, 1).address & 0xFFFF) is not None for m, _ in kept + sent)
+fl380 = [m for m, _ in replay(hold=HOLD, allow={0x5424})[0] if _modes.Message(m, 1).address == 0xB05424]
+n5 = sum(m[0] >> 3 == 5 for m in fl380)       # DF5 only from replies with SPI: only an A reply has it
+print(f"allowed 5424 (FL380): {len(fl380)} frames, {n5} of them DF5")
+assert fl380 and n5 < len(fl380) / 10
 print("ok")

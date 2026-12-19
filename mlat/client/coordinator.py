@@ -58,7 +58,7 @@ class Coordinator:
     expiry_age = 120.0
 
     def __init__(self, receiver, server, outputs, freq, allow_anon, allow_modeac, stats_interval,
-                 modeac_synthetic=False, modeac_timing_only=False):
+                 modeac_synthetic=False, modeac_timing_only=False, modeac_allow=()):
         self.receiver = receiver
         self.server = server
         self.outputs = outputs
@@ -66,7 +66,7 @@ class Coordinator:
         self.allow_anon = allow_anon
         self.allow_modeac = allow_modeac
         self.stats_interval = stats_interval
-        self.modeac = ModeAC(modeac_timing_only) if modeac_synthetic else None
+        self.modeac = ModeAC(modeac_timing_only, modeac_allow) if modeac_synthetic else None
         self.modeac_ok = False  # synthetic frames go out only while the server is on a private address
 
         self.aircraft = {}

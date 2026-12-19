@@ -76,8 +76,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 each Mode C run with its squawk (`mlat/client/modeac_pair.py`, copied from radioware-infra
 `tools/modeac`), and sends the replies as synthetic short frames with a fake address `B0` + squawk
 (squawk 1430 -> `B01430`): DF5 for A replies, DF4 (25 ft altitude) for labelled C replies, with the
-timestamp of the reply. `--modeac-timing-only` sends only C runs labelled by a timing match. See
-`mlat/client/modeac.py`.
+timestamp of the reply. `--modeac-timing-only` sends only C runs labelled by a timing match. A squawk
+that a Mode S or ADS-B aircraft had (DF5/DF21) in the last 300 s is not sent: that aircraft is on the
+map already. See `mlat/client/modeac.py`.
 
 These frames are not real Mode S data. The client refuses to start, and sends none, unless the
 server is on a non-global address (LAN, Tailscale, loopback). Never point this client at a public
