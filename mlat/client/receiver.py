@@ -58,6 +58,7 @@ class ReceiverConnection(ReconnectingConnection):
         self.default_filter[17] = True
 
         self.modeac_filter = set()
+        self.modeac_all = False   # every Mode A/C reply, for the synthetic frames
 
         self.reset_connection()
 
@@ -102,7 +103,7 @@ class ReceiverConnection(ReconnectingConnection):
         self.reader.seen = set()
         self.reader.default_filter = self.default_filter
         self.reader.specific_filter = self.specific_filter
-        self.reader.modeac_filter = self.modeac_filter
+        self.reader.modeac_filter = None if self.modeac_all else self.modeac_filter
 
     def start_connection(self):
         log('Input connected to {0}:{1}', self.host, self.port)
@@ -124,7 +125,7 @@ class ReceiverConnection(ReconnectingConnection):
         if self.reader.mode not in (None, _modes.BEAST, _modes.RADARCAPE, _modes.RADARCAPE_EMULATED):
             return
 
-        if not self.modeac_filter:
+        if not (self.modeac_filter or self.modeac_all):
             # Binary format, no filters, CRC checks enabled, mode A/C disabled
             settings_message = b'\x1a1C\x1a1d\x1a1f\x1a1j'
         else:

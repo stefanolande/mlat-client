@@ -69,3 +69,19 @@ GNU General Public License for more details.
 
 You should have received [a copy of the GNU General Public License](COPYING)
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+## Mode A/C synthetic frames (fork branch `modeac`, our own mlat-server only)
+
+`--modeac-synthetic` asks the receiver (dump1090-fa with modeac-auto) for Mode A/C replies, labels
+each Mode C run with its squawk (`mlat/client/modeac_pair.py`, copied from radioware-infra
+`tools/modeac`), and sends the replies as synthetic short frames with a fake address `B0` + squawk
+(squawk 1430 -> `B01430`): DF5 for A replies, DF4 (25 ft altitude) for labelled C replies, with the
+timestamp of the reply. `--modeac-timing-only` sends only C runs labelled by a timing match. See
+`mlat/client/modeac.py`.
+
+These frames are not real Mode S data. The client refuses to start, and sends none, unless the
+server is on a non-global address (LAN, Tailscale, loopback). Never point this client at a public
+network. The server needs a higher `MAX_GROUP` (mlat/config.py, default 15): one dwell gives about
+10 identical frames per receiver.
+
+Check: `python3 setup.py build_ext --inplace && python3 test_modeac.py`

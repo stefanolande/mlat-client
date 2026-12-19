@@ -27,6 +27,7 @@ import _modes
 import mlat.profile
 from mlat.client.util import monotonic_time, log
 from mlat.client.stats import global_stats
+from mlat.client.modeac import ModeAC, private_peer
 
 import random
 random.seed()
@@ -56,7 +57,8 @@ class Coordinator:
     position_expiry_age = 30.0
     expiry_age = 120.0
 
-    def __init__(self, receiver, server, outputs, freq, allow_anon, allow_modeac, stats_interval):
+    def __init__(self, receiver, server, outputs, freq, allow_anon, allow_modeac, stats_interval,
+                 modeac_synthetic=False, modeac_timing_only=False):
         self.receiver = receiver
         self.server = server
         self.outputs = outputs
@@ -64,6 +66,8 @@ class Coordinator:
         self.allow_anon = allow_anon
         self.allow_modeac = allow_modeac
         self.stats_interval = stats_interval
+        self.modeac = ModeAC(modeac_timing_only) if modeac_synthetic else None
+        self.modeac_ok = False  # synthetic frames go out only while the server is on a private address
 
         self.aircraft = {}
         self.requested_traffic = set()
@@ -82,8 +86,12 @@ class Coordinator:
             21: self.received_df_misc,
             11: self.received_df11,
             17: self.received_df17,
-            _modes.DF_MODEAC: self.received_modeac
+            _modes.DF_MODEAC: self.received_modeac_synthetic if self.modeac else self.received_modeac
         }
+        if self.modeac:
+            receiver.modeac_all = True
+            for df in (4, 5, 11, 20, 21):     # the correlator's comb learns from every Mode S aircraft
+                receiver.default_filter[df] = True
         self.next_report = None
         self.next_stats = monotonic_time() + 60
         self.next_profile = monotonic_time()
@@ -255,10 +263,16 @@ class Coordinator:
         self.aircraft = {}
         self.reported = set()
         self.next_report = random.random() * self.report_interval
+        if self.modeac:
+            udp = self.server.udp_transport
+            self.modeac_ok = private_peer(self.server.socket) and (not udp or private_peer(udp.sock))
+            log('Mode A/C synthetic frames: {s}', s='on' if self.modeac_ok else
+                'OFF, the server is not on a private address')
         if self.receiver.state != 'ready':
             self.receiver.reconnect()
 
     def server_disconnected(self):
+        self.modeac_ok = False
         self.receiver.disconnect('Lost connection to multilateration server, no need for input data')
         self.next_report = None
         self.next_rate_report = None
@@ -327,6 +341,8 @@ class Coordinator:
     def input_received_messages(self, messages):
         now = monotonic_time()
         for message in messages:
+            if self.modeac and message.df in (4, 5, 11, 17, 20, 21):
+                self.modeac.mode_s(message)
             handler = self.df_handlers.get(message.df)
             if handler:
                 handler(message, now)
@@ -477,3 +493,20 @@ class Coordinator:
             return
 
         self.server.send_mlat(message)
+
+    def received_modeac_synthetic(self, message, now):
+        frames, seen = self.modeac.reply(message)
+        for icao in seen:
+            ac = self.aircraft.get(icao)
+            if not ac:
+                ac = self.aircraft[icao] = Aircraft(icao)
+                ac.requested = icao in self.requested_traffic
+                ac.rate_measurement_start = now
+            ac.messages += 1
+            ac.last_message_time = now
+        if not self.modeac_ok:
+            return
+        for m in frames:
+            ac = self.aircraft.get(m.address)
+            if ac and ac.requested:
+                self.server.send_mlat(m)

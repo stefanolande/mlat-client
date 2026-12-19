@@ -19,6 +19,8 @@
 
 import sys
 import argparse
+import ipaddress
+import socket
 
 import mlat.client.version
 import time
@@ -88,6 +90,16 @@ location pin from the coverage maps.""",
                         help="Interval between statistic outputs in seconds",
                         default=900)
 
+    server.add_argument('--modeac-synthetic',
+                        help="Send Mode A/C replies as synthetic DF4/DF5 frames (fake address B0 + squawk). "
+                             "Only for our own mlat-server: refused unless the server is on a private address.",
+                        action='store_true',
+                        default=False)
+    server.add_argument('--modeac-timing-only',
+                        help="With --modeac-synthetic: send only C runs labelled by a timing match",
+                        action='store_true',
+                        default=False)
+
     logOptions = parser.add_argument_group('Log Options')
     logOptions.add_argument('--log-timestamps',
                           dest='log_timestamps',
@@ -129,6 +141,13 @@ location pin from the coverage maps.""",
 
     util.log("mlat-client {version} starting up", version=mlat.client.version.CLIENT_VERSION)
 
+    if args.modeac_synthetic:
+        addrs = {a[4][0] for a in socket.getaddrinfo(args.server[0], args.server[1])}
+        if any(ipaddress.ip_address(a.split('%')[0]).is_global for a in addrs):
+            util.log("<3>--modeac-synthetic: {s} is not a private address; synthetic frames must never "
+                     "reach a public network", s=args.server[0])
+            raise SystemExit(1)
+
     outputs = options.build_outputs(args)
 
     receiver = ReceiverConnection(host=args.input_connect[0], port=args.input_connect[1],
@@ -153,7 +172,8 @@ location pin from the coverage maps.""",
 
     coordinator = Coordinator(receiver=receiver, server=server, outputs=outputs, freq=options.clock_frequency(args),
                               allow_anon=args.allow_anon_results, allow_modeac=args.allow_modeac_results,
-                              stats_interval=float(args.stats_interval))
+                              stats_interval=float(args.stats_interval),
+                              modeac_synthetic=args.modeac_synthetic, modeac_timing_only=args.modeac_timing_only)
 
     server.start()
     coordinator.run_forever()
