@@ -833,13 +833,6 @@ static PyObject *feed_beast(modesreader *self, Py_buffer *buffer, int max_messag
             }
         }
 
-        // ignore ModeAC messages
-        if (type == '1') {
-            /* don't try to process this as a Mode S message */
-            p = m;
-            continue;
-        }
-
         if (has_timestamp_signal && !is_synthetic_timestamp(timestamp)) {
             if (self->decoder_mode == DECODER_BEAST) {
                 /* 12MHz mode */
@@ -1508,8 +1501,9 @@ static int filter_message(modesreader *self, PyObject *o)
     if (self->outliers > 0)
         return 0;
 
-    // Ignore messages that jump backwards
-    if (self->last_timestamp > message->timestamp)
+    // Ignore messages that jump backwards. Not Mode A/C: dump1090 sends the Mode A/C frames of a
+    // sample buffer after its Mode S frames, so they are up to ~60 ms older than the last Mode S frame.
+    if (message->df != DF_MODEAC && self->last_timestamp > message->timestamp)
         return 0;
 
     if (message->df == DF_MODEAC) {
