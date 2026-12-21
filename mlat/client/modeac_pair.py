@@ -25,6 +25,11 @@ aircraft (Comb). A C reply exactly halfway between two A replies of the squawk
 also a valid Mode C code. A timing match scores --timing-w and wins the label
 (marked T).
 
+No label if unsure: a label on a busy level (a cruise altitude many aircraft
+share) needs a hypothesis score of --min-score, unless timing matches. A low
+aircraft whose own C replies are missing gets no label instead of the level of
+a cruising aircraft in the same beam.
+
 Mode S aircraft also answer Mode A/C radars. Their Mode S frames (DF5/21
 squawk, DF4/20/17 altitude) give the true answer, so --eval scores us.
 
@@ -206,8 +211,10 @@ class Comb:
     the squawk's A replies, is a timing match: the same aircraft."""
     W, TOL, MIN_D, K, MIN_PEAK = 12000, 1.5, 1000, 30, 20   # us, us, us, x flat level, count
 
-    def __init__(self, min_hits=2):
-        self.min_hits = min_hits
+    def __init__(self, min_hits=2, min_peak=None, every=2000):
+        self.min_hits, self.every = min_hits, every
+        if min_peak is not None:
+            self.MIN_PEAK = min_peak
         self.h, self.total, self.since, self.iv = Counter(), 0, 0, []
 
     def learn(self, ats, cts):
@@ -218,7 +225,7 @@ class Comb:
                     self.h[round(d)] += 1
                     self.total += 1
                     self.since += 1
-        if self.since >= 2000:
+        if self.since >= self.every:
             self.since = 0
             self._peaks()
 
@@ -284,7 +291,7 @@ class Hyp:
 class Correlator:
     def __init__(self, gap=0.03, min_n=2, win=60.0, max_rate=500.0, rate_slack=100.0, max_hyps=5,
                  misses=4, hold=30.0, decay=0.95, miss_penalty=0.5, alpha=0.7, beta=0.4,
-                 truth=None, timing_w=1.5, mid=True):
+                 truth=None, timing_w=1.5, mid=True, min_score=4.0, busy_w=0.9, low_alt=5000):
         self.gap, self.min_n, self.win = gap, min_n, win
         self.max_rate, self.rate_slack, self.max_hyps = max_rate, rate_slack, max_hyps
         self.misses, self.hold, self.decay, self.miss_penalty = misses, hold, decay, miss_penalty
@@ -299,8 +306,14 @@ class Correlator:
         self.seq = 0                    # creation order, breaks ties deterministically
         self.truth = truth              # Mode S squawk/altitude: teaches the comb, never labels
         self.comb = Comb() if truth is not None and timing_w else None
+        # Radars that only low aircraft hear (near Decimomannu: 5557 us, +-105 us stagger) never stand out
+        # in the shared comb, which the cruise traffic fills. A second comb learns from Mode S aircraft
+        # below low_alt only, and matches only candidates below low_alt, so it cannot touch other labels.
+        self.low = Comb(min_peak=8, every=50) if self.comb else None   # few pairs: low traffic is rare
+        self.low_alt = low_alt
         self.timing_w = timing_w
         self.mid = mid and bool(timing_w)
+        self.min_score, self.busy_w = min_score, busy_w
 
     def add(self, t, code):
         """Feed one Mode A/C reply; return one event per run of a tracked code that it finalized."""
@@ -356,12 +369,15 @@ class Correlator:
             for r, x, cands, ats in todo.values():
                 mid = self.mid and modec_alt(x) is None     # a squawk that can be an altitude: no
                 sure = {a for a, p in cands.items()
-                        if (self.comb and self.comb.match(ats, p.ts)) or (mid and midpoint(ats, p.ts))}
+                        if (self.comb and self.comb.match(ats, p.ts)) or (mid and midpoint(ats, p.ts))
+                        or (self.low and a < self.low_alt and self.low.match(ats, p.ts))}
                 if self.comb:
                     hit = self.truth.lookup(r.start, x)
                     for a, p in cands.items():  # learn after matching: this dwell does not vote for itself
                         if hit and min(abs(a - v) for v in hit[1]) <= 100:
                             self.comb.learn(ats, p.ts)
+                            if self.low and a < self.low_alt:
+                                self.low.learn(ats, p.ts)
                 events.append(dict(t=r.start, a=x, sure=modec_alt(r.code) is None, first=self.first[x],
                                    cands=sorted(cands), label=self._track(x, r.start, cands, sure)))
             # One C run belongs to one squawk: only the strongest leader that claims it labels it.
@@ -448,6 +464,9 @@ class Correlator:
         if lead.cur is None:
             return None
         timed = lead.cur in sure
+        if not timed and weight(lead.cur) < self.busy_w and lead.score < self.min_score:
+            return None                 # unsure: a busy level with little support. A low aircraft whose
+            #                             own C replies are missing would get a cruising aircraft's level
         return dict(alt=lead.cur, code=cands[lead.cur].code, rate=lead.rate, timing=timed,
                     lead=lead.score - (rest[0].score if rest else 0.0), run=cands[lead.cur],
                     key=(timed, lead.score, x))
@@ -535,12 +554,14 @@ def main():
     ap.add_argument("--timing-w", type=float, default=1.5,
                     help="score of a timing match; 0 = no timing pairing (%(default)s)")
     ap.add_argument("--no-midpoint", action="store_true", help="no A-C-A midpoint timing matches")
+    ap.add_argument("--min-score", type=float, default=4.0,
+                    help="score a label on a busy level needs, without a timing match; 0 = off (%(default)s)")
     args = ap.parse_args()
 
     truth, score = Truth(), Score()
     cor = Correlator(args.gap, args.min_n, args.win, args.max_rate, args.rate_slack, args.max_hyps,
                      args.misses, args.hold, args.decay, args.miss_penalty, truth=truth, timing_w=args.timing_w,
-                     mid=not args.no_midpoint)
+                     mid=not args.no_midpoint, min_score=args.min_score)
     last, count = {}, Counter()             # squawk -> last label
     acs, t0 = 0, None
 
@@ -575,6 +596,7 @@ def main():
     print(f"\n{acs} Mode A/C replies, {len(last)} codes labelled, {len(truth.known)} Mode S addresses")
     if cor.comb:
         print(f"radar C-A intervals learned (us): {' '.join(f'{d:+.0f}' for d in cor.comb.iv) or 'none'}")
+        print(f"  low (below {cor.low_alt} ft): {' '.join(f'{d:+.0f}' for d in cor.low.iv) or 'none'}")
     if args.eval:
         score.report()
     ms = {c for _, c in truth.sq.values()}

@@ -14,7 +14,7 @@ label: FS, DR and UM are 0, the SPI bit is dropped, and the AC field comes from 
 not from the tracker's altitude. Receivers that label a reply differently make different bytes, and their
 copies do not group. The timestamp is that of the original reply.
 
-The correlator is modeac_pair.py, copied unchanged from radioware-infra tools/modeac at 69e4c3a
+The correlator is modeac_pair.py, copied unchanged from radioware-infra tools/modeac at a44dfb2
 (design: docs/superpowers/specs/2026-12-19-modeac-tracker-design.md there). Every receiver must
 run the same copy: different code gives different labels.
 
