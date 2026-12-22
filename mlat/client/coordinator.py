@@ -399,8 +399,8 @@ class Coordinator:
             return
 
         # Candidate for MLAT
-        if ac.adsb_good:
-            return   # reported position recently, no need for mlat
+        if ac.adsb_good and not self.modeac_ok:
+            return   # reported position recently, no need for mlat. Our own server uses it for clock sync
         self.server.send_mlat(message)
 
     def received_df11(self, message, now):
@@ -423,8 +423,8 @@ class Coordinator:
             return
 
         # Candidate for MLAT
-        if ac.adsb_good:
-            return   # reported position recently, no need for mlat
+        if ac.adsb_good and not self.modeac_ok:
+            return   # reported position recently, no need for mlat. Our own server uses it for clock sync
         self.server.send_mlat(message)
 
     def received_df17(self, message, now):
@@ -445,6 +445,8 @@ class Coordinator:
 
         if not message.even_cpr and not message.odd_cpr:
             # not a position message
+            if ac.requested and self.modeac_ok and message.valid:
+                self.server.send_mlat(message)      # for clock sync, see received_df_misc
             return
 
         if not message.valid:

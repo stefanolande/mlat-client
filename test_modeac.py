@@ -15,7 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _modes  # noqa: E402
-from mlat.client.coordinator import Coordinator  # noqa: E402
+from mlat.client.coordinator import Aircraft, Coordinator  # noqa: E402
 import mlat.client.modeac as modeac  # noqa: E402
 from mlat.client.modeac import CLOCK, ModeAC, fake_address, frame, squawk_list  # noqa: E402
 from mlat.client.modeac_pair import COMMON, SPI, Truth, ac13_alt, crc24, id13, modec_alt  # noqa: E402
@@ -213,4 +213,17 @@ fl380 = [m for m, _ in replay(hold=HOLD, allow={0x5424})[0] if _modes.Message(m,
 n5 = sum(m[0] >> 3 == 5 for m in fl380)       # DF5 only from replies with SPI: only an A reply has it
 print(f"allowed 5424 (FL380): {len(fl380)} frames, {n5} of them DF5")
 assert fl380 and n5 < len(fl380) / 10
+
+# Clock sync: the Mode S messages of a requested aircraft with good ADS-B go only to our own server.
+for ip, count in (("100.101.102.103", 1), ("8.8.8.8", 0)):
+    server = Server(ip)
+    co = Coordinator(Receiver(), server, [], CLOCK, True, False, 900, modeac_synthetic=True)
+    co.server_connected()
+    m = _modes.Message(df11, 1)
+    ac = co.aircraft[m.address] = Aircraft(m.address)
+    ac.messages, ac.adsb_good = 20, True
+    co.received_df11(m, 0)
+    ac.requested = False
+    co.received_df11(m, 0)
+    assert len(server.sent) == count, (ip, server.sent)
 print("ok")
