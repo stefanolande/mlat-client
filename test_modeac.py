@@ -99,13 +99,13 @@ data = lzma.decompress(open(os.path.join(here, "testdata", "gp2-20261219-1217-ry
 HOLD = modeac.MODE_S_HOLD
 
 
-def replay(ip="127.0.0.1", drop=0.0, seed=0, timing_only=False, hold=float("-inf"), allow=()):
+def replay(ip="127.0.0.1", drop=0.0, seed=0, timing_only=False, hold=float("-inf"), allow=(), send_modes=False):
     """Frames sent to a server at ip; drop a share of the Mode A/C replies (another receiver).
     hold -inf: Mode S aircraft's squawks are sent too, so that Mode S can score them."""
     modeac.MODE_S_HOLD = hold
     rcv, srv = Receiver(), Server(ip)
     cor = Coordinator(rcv, srv, [], CLOCK, True, True, 0, modeac_synthetic=True, modeac_timing_only=timing_only,
-                      modeac_allow=allow)
+                      modeac_allow=allow, modeac_send_modes=send_modes)
     cor.server_connected()
     cor.server_start_sending({fake_address(x) for x in codes})          # the server wants all of them
     reader = _modes.Reader(_modes.BEAST)
@@ -133,7 +133,7 @@ print(f"replay: {len(df5)} DF5, {len(df4)} DF4 frames, {len({m for m, _ in df4})
 assert len(df5) > 10000 and len(df4) > 10000
 assert all(t in acs for _, t in sent), "a frame must carry the timestamp of a Mode A/C reply"
 assert all(_modes.Message(m, 1).address >> 16 == 0xB0 for m, _ in sent)
-assert not any(_modes.Message(m, 1).address & 0xFFFF in COMMON for m, _ in sent), "shared squawk sent"
+assert not any(_modes.Message(m, 1).address & 0xFFFF in COMMON | modeac.SHARED for m, _ in sent), "shared squawk sent"
 assert replay()[0] == sent, "not deterministic"
 
 # DF4 altitudes against Mode S truth (the squawk's one Mode S aircraft, within 200 ft)
@@ -203,6 +203,9 @@ for m, t in kept:
 print(f"Mode S squawks blocked: {len(kept)} of {len(sent)} frames sent, {len({m[4:] for m, _ in kept})} fake addresses;"
       f" {leak} sent before the aircraft's first DF5/DF21, {blocked} after it")
 assert blocked == 0 and len(kept) < len(sent) / 2
+
+# --modeac-send-modes: the Mode S aircraft's squawks go out too, as with no hold.
+assert replay(hold=HOLD, send_modes=True)[0] == sent
 
 # A squawk that is a valid Mode C code is sent only if allowed: 5424 is FL380, a busy level.
 assert not any(modec_alt(_modes.Message(m, 1).address & 0xFFFF) is not None for m, _ in kept + sent)

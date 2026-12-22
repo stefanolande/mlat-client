@@ -106,6 +106,11 @@ location pin from the coverage maps.""",
                              "Other such squawks are not sent: their replies are mostly altitude replies.",
                         type=squawk_list,
                         default=set())
+    server.add_argument('--modeac-send-modes',
+                        help="With --modeac-synthetic, for tests: also send the squawks of Mode S aircraft, "
+                             "to check the results against their ADS-B. About 100 times more frames.",
+                        action='store_true',
+                        default=False)
 
     logOptions = parser.add_argument_group('Log Options')
     logOptions.add_argument('--log-timestamps',
@@ -181,7 +186,7 @@ location pin from the coverage maps.""",
                               allow_anon=args.allow_anon_results, allow_modeac=args.allow_modeac_results,
                               stats_interval=float(args.stats_interval),
                               modeac_synthetic=args.modeac_synthetic, modeac_timing_only=args.modeac_timing_only,
-                              modeac_allow=args.modeac_allow)
+                              modeac_allow=args.modeac_allow, modeac_send_modes=args.modeac_send_modes)
 
     server.start()
     coordinator.run_forever()
